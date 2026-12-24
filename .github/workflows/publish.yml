@@ -1,0 +1,44 @@
+name: Publish app to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if the real app is already in place
+        id: check
+        run: |
+          size=$(stat -c%s index.html)
+          echo "current index.html size: $size"
+          if [ "$size" -gt 100000 ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch the single-file app
+        if: steps.check.outputs.done == 'false'
+        run: |
+          curl -sSL --retry 3 -o index.html https://chesslevelchecker-s82sgw-preview.freebuff.site/
+          size=$(stat -c%s index.html)
+          echo "fetched size: $size"
+          test "$size" -gt 800000
+          head -c 15 index.html | grep -q '<!DOCTYPE html>'
+
+      - name: Commit the app
+        if: steps.check.outputs.done == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git commit -m "Publish ChessLevelChecker app to Pages"
+          git push
