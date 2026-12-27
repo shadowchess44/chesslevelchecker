@@ -635,11 +635,22 @@ h1, h2, h3, p, dl, dd, figure { margin: 0; }
         </div>
         <div class="result-actions">
           <button type="button" id="againBtn" class="btn btn-primary">Yeni test</button>
+          <button type="button" id="reportBtn" class="btn btn-outline">Rapor indir</button>
           <button type="button" id="homeBtn" class="btn btn-ghost">Ana sayfa</button>
         </div>
       </div>
 
       <dl id="resultMetrics" class="result-metrics" aria-label="Test özeti"></dl>
+
+      <section class="history-block" aria-labelledby="reportTitle" style="margin-top:24px">
+        <div class="section-head compact">
+          <p class="eyebrow">AI için rapor</p>
+          <h2 id="reportTitle">Seviye özeti</h2>
+        </div>
+        <p id="reportSummary" class="fine-note" style="max-width:92ch"></p>
+        <p id="reportAiText" class="fine-note" style="max-width:92ch;margin-top:10px;font-family:var(--mono);font-size:12px;white-space:pre-wrap"></p>
+        <p class="fine-note" style="margin-top:10px">"Rapor indir" butonu JSON dosyası indirir. Bu dosyayı bir AI'ya vererek seviyeni tanıyabilirsin.</p>
+      </section>
 
       <div class="result-grid">
         <section class="result-section" aria-labelledby="distTitle">
@@ -1989,11 +2000,13 @@ window.CLC_PAYLOAD = "Mx4OAAAwRFNBeXxScgAzazIvNXBwcIAvOC8ybk40BwAAMXBQNS8xUDQAUF
     let durationMs = 0, solved = 0, clean = 0, mistakes = 0, hints = 0, reveals = 0, skips = 0, undos = 0;
     const byFamily = new Map(FAMILIES.map(f => [f, []]));
     const byBand = new Map();
+    const puzzleResults = [];
     for (const e of entries) {
       const r = e.result, out = e.outcome;
       durationMs += Math.max(0, r.timeMs || 0);
       const ok = !!r.solved && !r.revealed && !r.skipped;
       if (ok) solved++;
+      puzzleResults.push({ rating: e.item.rating, family: e.item.family, themes: (e.item.themes || []).slice(), solved: ok, revealed: !!r.revealed, skipped: !!r.skipped, wrong: r.wrong || 0, hints: r.hint || 0, undos: r.undos || 0, timeMs: r.timeMs || 0 });
       if (ok && !r.wrong && !r.hint && !r.undos) clean++;
       mistakes += r.wrong || 0; hints += r.hint || 0; undos += r.undos || 0;
       if (r.revealed) reveals++;
@@ -2024,7 +2037,7 @@ window.CLC_PAYLOAD = "Mx4OAAAwRFNBeXxScgAzazIvNXBwcIAvOC8ybk40BwAAMXBQNS8xUDQAUF
       id: Date.now() + '-' + Math.floor(Math.random() * 1e6), date: Date.now(), testVersion: META.version,
       elo: Math.round(est.elo), eloRaw: Math.round(est.eloRaw), lo: Math.round(est.lo), hi: Math.round(est.hi), endpoint: est.endpoint,
       theta: Math.round(est.theta), thetaDisplay: Math.round(est.theta + (CFG.estimateShift || 0)),
-      n: entries.length, durationMs, solved, clean, mistakes, hints, reveals, skips, undos, profile, bands
+      n: entries.length, durationMs, solved, clean, mistakes, hints, reveals, skips, undos, profile, bands, puzzleResults
     };
     S.result = rec;
     saveHistory(rec);
@@ -2098,7 +2111,101 @@ window.CLC_PAYLOAD = "Mx4OAAAwRFNBeXxScgAzazIvNXBwcIAvOC8ybk40BwAAMXBQNS8xUDQAUF
       </div>`;
     }).join('');
 
+    // Show report summary + AI text on screen.
+    try {
+      const { report, aiSummary } = buildReport(rec);
+      $('reportSummary').textContent = `Tahmini seviye: ${rec.elo} Elo (aralık ${rec.lo}–${rec.hi}). ${rec.n} bulmacanın ${rec.solved} tanesi çözüldü (%${Math.round(rec.solved / rec.n * 100)} doğruluk). Ortalama ${Math.round(rec.durationMs / rec.n / 1000)} sn/bulmaca. Güçlü: ${report.strongAreas.length ? report.strongAreas.join(', ') : '—'}. Gelişim: ${report.weakAreas.length ? report.weakAreas.join(', ') : '—'}.`;
+      $('reportAiText').textContent = aiSummary;
+    } catch (e) { /* ignore */ }
+
     renderHistoryInto($('resultHistoryChart'), $('resultHistoryList'), S.history, true);
+  }
+
+  // ---------- Report download ----------
+  function buildReport(rec) {
+    const n = rec.n || 1;
+    const accuracy = Math.round((rec.solved / n) * 100);
+    const avgMs = Math.round(rec.durationMs / n);
+    const solvedItems = (rec.puzzleResults || []).filter(p => p.solved);
+    const hardestSolved = solvedItems.length ? Math.max.apply(null, solvedItems.map(p => p.rating)) : null;
+    const easiestSolved = solvedItems.length ? Math.min.apply(null, solvedItems.map(p => p.rating)) : null;
+    // Theme accuracy by family.
+    const familyAcc = {};
+    for (const f of FAMILIES) {
+      const list = (rec.puzzleResults || []).filter(p => p.family === f);
+      const att = list.length;
+      const sol = list.filter(p => p.solved).length;
+      familyAcc[f] = { attempted: att, solved: sol, accuracy: att ? Math.round(sol / att * 100) : 0 };
+    }
+    // Theme accuracy by individual Lichess theme.
+    const themeMap = new Map();
+    for (const p of (rec.puzzleResults || [])) {
+      for (const t of (p.themes || [])) {
+        if (!themeMap.has(t)) themeMap.set(t, { attempted: 0, solved: 0 });
+        const o = themeMap.get(t); o.attempted++; if (p.solved) o.solved++;
+      }
+    }
+    const themeAcc = [...themeMap.entries()]
+      .map(([theme, v]) => ({ theme, attempted: v.attempted, solved: v.solved, accuracy: v.attempted ? Math.round(v.solved / v.attempted * 100) : 0 }))
+      .sort((a, b) => b.attempted - a.attempted);
+    const strong = (rec.profile || []).filter(p => p.kind === 'strong').map(p => FAMILY_TR[p.key] || p.key);
+    const weak = (rec.profile || []).filter(p => p.kind === 'weak').map(p => FAMILY_TR[p.key] || p.key);
+    const aiSummary = `Oyuncu tahmini seviye: ${rec.elo} Elo (aralık ${rec.lo}–${rec.hi}). ${rec.n} bulmacanın ${rec.solved} tanesini çözdü (%${accuracy} doğruluk). Ortalama süre ${Math.round(avgMs / 1000)} sn/bulmaca. ${rec.hints} ipucu, ${rec.mistakes} yanlış deneme, ${rec.reveals} çözüm gösterme, ${rec.skips} atlama. Güçlü alanlar: ${strong.length ? strong.join(', ') : 'belirgin güçlü alan yok'}. Gelişim alanları: ${weak.length ? weak.join(', ') : 'belirgin zayıf alan yok'}. Hardest çözülen bulmaca ratingi: ${hardestSolved == null ? 'yok' : hardestSolved}. En kolay çözülen: ${easiestSolved == null ? 'yok' : easiestSolved}.`;
+    const report = {
+      version: rec.testVersion,
+      date: new Date(rec.date).toISOString(),
+      estimatedElo: rec.elo,
+      confidenceInterval: [rec.lo, rec.hi],
+      endpoint: rec.endpoint,
+      theta: rec.theta,
+      thetaDisplay: rec.thetaDisplay,
+      accuracyPercent: accuracy,
+      totalQuestions: rec.n,
+      correct: rec.solved,
+      wrong: rec.n - rec.solved,
+      cleanSolves: rec.clean,
+      averageTimeMs: avgMs,
+      timePerQuestionMs: (rec.puzzleResults || []).map(p => p.timeMs),
+      hintUsage: rec.hints,
+      mistakes: rec.mistakes,
+      reveals: rec.reveals,
+      skips: rec.skips,
+      undos: rec.undos,
+      durationMs: rec.durationMs,
+      hardestSolvedRating: hardestSolved,
+      easiestSolvedRating: easiestSolved,
+      familyAccuracy: familyAcc,
+      themeAccuracy: themeAcc,
+      strongAreas: strong,
+      weakAreas: weak,
+      profile: rec.profile,
+      ratingBands: rec.bands,
+      recentResults: (rec.puzzleResults || []).map((p, i) => ({
+        index: i + 1, rating: p.rating, family: p.family, themes: p.themes,
+        solved: p.solved, revealed: p.revealed, skipped: p.skipped,
+        wrong: p.wrong, hints: p.hints, undos: p.undos, timeMs: p.timeMs
+      })),
+      aiSummary: aiSummary
+    };
+    return { report, aiSummary };
+  }
+
+  function downloadReport() {
+    const rec = S.result;
+    if (!rec) return;
+    const { report, aiSummary } = buildReport(rec);
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const d = new Date(rec.date);
+    const stamp = d.toISOString().slice(0, 10);
+    a.download = 'chesslevelchecker-rapor-' + stamp + '.json';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    // Show on-screen summary + AI text.
+    $('reportSummary').textContent = `Tahmini seviye: ${rec.elo} Elo (aralık ${rec.lo}–${rec.hi}). ${rec.n} bulmacanın ${rec.solved} tanesi çözüldü (%${Math.round(rec.solved / rec.n * 100)} doğruluk). Ortalama ${Math.round(rec.durationMs / rec.n / 1000)} sn/bulmaca. Güçlü: ${report.strongAreas.length ? report.strongAreas.join(', ') : '—'}. Gelişim: ${report.weakAreas.length ? report.weakAreas.join(', ') : '—'}.`;
+    $('reportAiText').textContent = aiSummary;
   }
 
   // ---------- History chart & list ----------
@@ -2179,6 +2286,7 @@ window.CLC_PAYLOAD = "Mx4OAAAwRFNBeXxScgAzazIvNXBwcIAvOC8ybk40BwAAMXBQNS8xUDQAUF
   function bindEvents() {
     $('startBtn').addEventListener('click', startTest);
     $('againBtn').addEventListener('click', startTest);
+    $('reportBtn').addEventListener('click', downloadReport);
     $('homeBtn').addEventListener('click', goHome);
     $('hintBtn').addEventListener('click', takeHint);
     $('undoBtn').addEventListener('click', undoMove);
